@@ -265,6 +265,12 @@ fn run() {
             Dynamic,
         }
 
+        impl LinkMode {
+            const fn is_static(&self) -> bool {
+                matches!(self, Self::Static)
+            }
+        }
+
         impl core::fmt::Display for LinkMode {
             fn fmt(&self, fmt: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 match self {
@@ -287,6 +293,25 @@ fn run() {
                 println!("cargo:warning=env::OPUS_LIB_DIR='{}' does not exist", dir);
             }
             println!("cargo:rustc-link-search={}", dir);
+        } else {
+            #[cfg(target_os = "linux")]
+            {
+                let result = pkg_config::Config::new().statik(mode.is_static())
+                                                      .atleast_version("1.5.0")
+                                                      .cargo_metadata(true)
+                                                      .env_metadata(true)
+                                                      .probe("opus");
+
+                match result {
+                    Ok(library) => {
+                        println!("pkg_config: found libopus {}", library.version);
+                        return;
+                    }
+                    Err(error) => {
+                        println!("cargo:warning=pkg-config failed to find libopus: {error}");
+                    }
+                }
+            }
         }
         //let the linker figure out the library path
         println!("cargo:rustc-link-lib={mode}=opus");
