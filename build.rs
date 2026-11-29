@@ -2,11 +2,13 @@
 
 use std::path;
 
+const DEFAULT_INCLUDES: &[&str] = &["opus/include"];
+
 #[cfg(feature = "build-bindgen")]
 extern crate bindgen;
 
 #[cfg(feature = "build-bindgen")]
-fn generate_lib() {
+fn generate_lib(includes: &[impl AsRef<path::Path>]) {
     #[derive(Debug)]
     struct ParseCallbacks;
 
@@ -20,34 +22,53 @@ fn generate_lib() {
         }
     }
 
-    const PREPEND_LIB: &str = "
-#![no_std]
-#![allow(non_upper_case_globals)]
-#![allow(non_camel_case_types)]
-#![allow(non_snake_case)]
-";
+    let out = path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("bindings.rs");
 
-    let out = path::PathBuf::new().join("src").join("lib.rs");
+    let mut bindings = bindgen::Builder::default();
+    for include in includes {
+        let include = include.as_ref();
+        let files = match std::fs::read_dir(include) {
+            Ok(files) => files,
+            Err(error) => {
+                println!("cargo:warning={}: Failed to read include directory: {error}", include.display());
+                continue;
+            }
+        };
+        for file in files {
+            match file {
+                Ok(file) => {
+                    let file_path = file.path();
+                    if let Some("h") = file_path.extension().and_then(|ext| ext.to_str()) {
+                        println!("{}: Adding header", file_path.display());
+                        bindings = bindings.header(file_path.display().to_string());
+                    } else {
+                        println!("{}: Not a valid header, skipping...", file_path.display());
+                    }
+                },
+                Err(error) => {
+                    println!("cargo:warning={}: Failed to access file in directory: {error}", include.display());
+                }
+            }
+        }
+    }
+    let bindings = bindings.parse_callbacks(Box::new(ParseCallbacks))
+                           .generate_comments(false)
+                           .layout_tests(false)
+                           .ctypes_prefix("core::ffi")
+                           .allowlist_type("[oO]pus.+")
+                           .allowlist_function("[oO]pus.+")
+                           .allowlist_var("[oO].+")
+                           .use_core()
+                           .rustfmt_configuration_file(Some("bindgen.rustfmt.toml".into()))
+                           .generate()
+                           .expect("Unable to generate bindings");
 
-    let bindings = bindgen::Builder::default().header("src/wrapper.h")
-                                              .raw_line(PREPEND_LIB.trim_ascii())
-                                              .parse_callbacks(Box::new(ParseCallbacks))
-                                              .generate_comments(false)
-                                              .layout_tests(false)
-                                              .ctypes_prefix("core::ffi")
-                                              .allowlist_type("[oO]pus.+")
-                                              .allowlist_function("[oO]pus.+")
-                                              .allowlist_var("[oO].+")
-                                              .use_core()
-                                              .rustfmt_configuration_file(Some("bindgen.rustfmt.toml".into()))
-                                              .generate()
-                                              .expect("Unable to generate bindings");
-
-    bindings.write_to_file(out).expect("Couldn't write bindings!");
+    bindings.write_to_file(&out).expect("Couldn't write bindings!");
+    println!("Use generated bindings={}", out.display());
 }
 
 #[cfg(not(feature = "build-bindgen"))]
-fn generate_lib() {
+fn generate_lib(_: &[impl AsRef<path::Path>]) {
 }
 
 #[cfg(feature = "bundled")]
@@ -90,6 +111,8 @@ fn set_cmake_define_if_present(config: &mut cmake::Config, name: &str) {
 #[cfg(feature = "bundled")]
 fn build() {
     const CURRENT_DIR: &str = "opus";
+
+    generate_lib(DEFAULT_INCLUDES);
 
     //Disable LTO if someone tries to force it (e.g. Arch makepkg)
     //This is necessary because cmake crate doesn't pass env variables at configure step, so we will
@@ -252,7 +275,6 @@ fn build() {
 }
 
 fn run() {
-    generate_lib();
 
     //dont use any dynamic linking if bundling is requested
     #[cfg(feature = "bundled")]
@@ -305,6 +327,9 @@ fn run() {
                 match result {
                     Ok(library) => {
                         println!("pkg_config: found libopus {}", library.version);
+                        println!("pkg_config: include paths {:?}", library.include_paths);
+
+                        generate_lib(&library.include_paths);
                         return;
                     }
                     Err(error) => {
@@ -315,6 +340,8 @@ fn run() {
         }
         //let the linker figure out the library path
         println!("cargo:rustc-link-lib={mode}=opus");
+
+        generate_lib(DEFAULT_INCLUDES);
     }
 }
 
